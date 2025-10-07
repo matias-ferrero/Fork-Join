@@ -7,6 +7,15 @@ use std::error::Error;
 use std::fs::{self, File};
 use std::path::Path;
 
+/// Calcula las estadísticas (suma total de métricas y conteo de servicios)
+/// para un conjunto de registros de un grupo.
+///
+/// # Argumentos
+/// * `rows`: Un slice de referencias a los registros (`&StringRecord`) que
+///   pertenecen al mismo grupo (misma clave de agrupación).
+///
+/// # Retorno
+/// Retorna una instancia de `GroupStats` con las sumas y conteos acumulados.
 pub fn calculate_stats(rows: &[&StringRecord]) -> GroupStats {
     let mut stats = GroupStats {
         service_count: HashMap::new(),
@@ -60,6 +69,19 @@ pub fn calculate_stats(rows: &[&StringRecord]) -> GroupStats {
     stats
 }
 
+/// Calcula los promedios finales e imprime por consola los resultados para un
+/// grupo específico de estadísticas.
+///
+/// Si el grupo no contiene registros (count == 0), imprime una advertencia y
+/// retorna.
+///
+/// El cálculo incluye la identificación del servicio más común y el promedio de
+/// todas las métricas de bytes y tiempo.
+///
+/// # Argumentos
+/// * `path`: La ruta al archivo CSV original para incluir en el reporte.
+/// * `group`: La clave del grupo (columna 20, 'detailed-label') que se está reportando.
+/// * `stats`: Las estadísticas acumuladas (`GroupStats`) para ese grupo.
 pub fn print_group_report(path: &Path, group: &str, stats: &GroupStats) {
     if stats.count == 0 {
         println!("Advertencia: Grupo '{}' vacío.", group);
@@ -101,6 +123,11 @@ pub fn print_group_report(path: &Path, group: &str, stats: &GroupStats) {
     println!("---------------------------------------------");
 }
 
+/// Procesa un archivo CSV individual: lee, agrupa y calcula estadísticas en
+/// paralelo.
+///
+/// # Argumentos
+/// * `path`: La ruta (`&Path`) al archivo CSV a procesar.
 pub fn process_csv_file(path: &Path) {
     println!("Procesando archivo: {}", path.display());
     let file = match File::open(path) {
@@ -133,6 +160,17 @@ pub fn process_csv_file(path: &Path) {
     });
 }
 
+/// Localiza todos los archivos CSV en el directorio data y los procesa de
+/// forma paralela utilizando Rayon.
+///
+/// # Argumentos
+/// * `dir`: Una cadena de texto (`&str`) que representa la ruta al directorio
+///   de entrada.
+///
+/// # Retorno
+/// Retorna `Ok(())` si el procesamiento se completó sin errores, o
+/// `Box<dyn Error>` si ocurrió un error de I/O en la lectura inicial del
+/// directorio.
 pub fn process_all_csvs_in_dir(dir: &str) -> Result<(), Box<dyn Error>> {
     let csv_files: Vec<_> = fs::read_dir(dir)?
         .filter_map(|entry| {
