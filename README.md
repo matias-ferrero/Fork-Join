@@ -127,7 +127,7 @@ Para medir el tiempo de ejecución, el programa además calcula el tiempo y lo i
     - Máximo consumo de memoria: $26836$ $KB$ (aproximadamente $26,2$ $MB$)
 
 <div align="center">
-<img width="50%" src="img/fin_ejecucion_1_thread.png">
+<img width="65%" src="img/fin_ejecucion_1_thread.png">
 </div>
 
 - Con $2$ threads:
@@ -135,7 +135,7 @@ Para medir el tiempo de ejecución, el programa además calcula el tiempo y lo i
     - Máximo consumo de memoria: $28904$ $KB$ ($26,2$ $MB$)
 
 <div align="center">
-<img width="50%" src="img/fin_ejecucion_2_threads.png">
+<img width="65%" src="img/fin_ejecucion_2_threads.png">
 </div>
 
 - Con $4$ threads:
@@ -143,7 +143,7 @@ Para medir el tiempo de ejecución, el programa además calcula el tiempo y lo i
     - Máximo consumo de memoria: $26828$ $KB$ ($26,2$ $MB$)
 
 <div align="center">
-<img width="50%" src="img/fin_ejecucion_4_threads.png">
+<img width="65%" src="img/fin_ejecucion_4_threads.png">
 </div>
 
 Cabe destacar que el análisis de rendimeinto en memoria se hizo con la herramienta `/usr/bin/time -v` combinado con el comando de ejecución, y se contrasto con `top`.
