@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 /// Representa las estadísticas acumuladas para un grupo específico de registros
+#[derive(Debug, Default)]
 pub struct GroupStats {
     pub service_count: HashMap<String, usize>,
     pub sum_duration: f64,

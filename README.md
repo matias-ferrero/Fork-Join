@@ -1,6 +1,7 @@
 # TP1 - Fork-Join
 
 ## Datos personales
+
 - ### Nombre: Matias Agustin Ferrero Cipolla
 - ### Padrón: 109886
 - ### Grupo: RayonDeLaCabeza
@@ -10,6 +11,7 @@
 ## Implementación del proyecto
 
 ### Lineas de compilación y ejecución
+
 - Para correr los tests automatizados:
 ```
 cargo test
@@ -20,15 +22,17 @@ cargo build
 ```
 - Para ejecutar:
 ```
-cargo run --<numero de threads>
+cargo run -- <nombre_del_archivo> <numero_de_threads>
 ```
 
 ### Funcionamiento
+
 El proyecto consiste en una aplicación desarrollada en Rust que recibe un dataset de entrada en formato CSV, y paralelizando su lectura y procesamiento por medio del modelo Fork-Join, se le aplican ciertas transformaciones para calcular algunas estadísticas.
 
-Como se tiene un gran volumen de datos y cada procesamiento es independiente línea a línea (y por ende también archivo a archivo), es muy útil y necesario el uso del modelo Fork-Join para poder acelerar la ejecución total del programa.
+Como se tiene un gran volumen de datos y cada procesamiento es independiente línea a línea, es muy útil y necesario el uso del modelo Fork-Join para poder acelerar la ejecución total del programa.
 
 ### Dataset
+
 El [dataset](https://www.kaggle.com/datasets/surajsooraj26/iot-23?resource=download) utilizado está basado en el dataset de IOT-23 y contiene capturas de tráfico en la red, donde se clasifica cada conexión como "benigna" o "maligna" (y en este último caso, de qué tipo).
 
 Cada entrada del dataset es una conexión única que cuenta con múltiples datos para poder describirla, así como su clasificación. Las columnas del dataset son:
@@ -68,62 +72,105 @@ Al tener demasiadas columnas, solo se tuvieron en cuenta las siguientes para el 
 
 Inicialmente había pensado limpiar algunas columnas no utilizadas de los datasets, pero al aplicar las transformaciones en el proyecto podían simplemente ignorarse. Hacer la limpieza habría implicado que la ejecución tardara más tiempo innecesariamente así que descarté la idea, simplemente no uso algunas columnas del dataset.
 
-Por otro lado, el dataset ya está dividido en múltiples archivos CSV, en donde cada archivo representa una captura de tráfico diferente. Además, como el dataset en total tiene +40GB y a fines prácticos, solo se utilizaron para correr el programa los datasets $1$, $4$ $6$ y $15$.
+Por otro lado, el dataset ya está dividido en múltiples archivos CSV, en donde cada archivo representa una captura de tráfico diferente. Y como el dataset en total tiene $+40GB$, para los fines prácticos solo se utilizó para correr el programa los datasets $18$ de $+7GB$.
 
 Cabe destacar que el dataset $1$ está subido al repositorio en caso de querer probar el funcionamiento local (es el más liviano y rápido, pesa aproximadamente 60KB). El resto de los datasets son demasiado pesados así que **no** están subidos al repositorio, recomiendo descargarlos localmente en el link de Kaggle del dataset.
 
 ### Paralelización
-Como dije antes, para poder procesar semejante volumen de datos se paraleliza la ejecución con el [crate de Rayon](https://crates.io/crates/rayon). Particularmente, se utiliza el iterador paralelo de `Rayon` que permite iterar paralelamente de forma segura (evitando race conditions) en grupo de hilos (el argumento de entrada del proyecto permite configurar cuántos hilos utilizar).
 
-Esta paralelización se hace dos veces; primero para paralelizar los archivos y después para paralelizar cada línea.
+Para procesar grandes volúmenes de datos con eficiencia y gestionar archivos que exceden la memoria disponible, el proyecto combina el modelo MapReduce utilizando el [crate de Rayon](https://crates.io/crates/rayon), con una división por chunks del archivo para cada thread.
 
-Inicialmente había pensado procesar un solo archivo CSV de gran tamaño que contenga todo mi dataset, pero el problema fue que el tiempo de ejecución se disparaba, al punto que antes de terminar de ejecutarse el programa el SO mataba el proceso. Entonces, aproveché que el dataset ya está dividido para trabajar con archivos separados más livianos, e iterar el procesamiento de cada archivo paralelamente con `Rayon`.
+#### Memoria
 
-Dentro de cada archivo, `Rayon` también me permite optimizar el procesamiento iterando todos los campos de cada línea paralelamente con función `par_iter`. De esta forma, cada línea se procesa independiente y paralelamente al resto, y puedo evaluar los campos de cada una para calcular las estadísticas propuestas.
+El enfoque inicial que no dividía el archivo en chunks demostró ser insuficiente para datasets muy grandes, ya que requería cargar todo el archivo en memoria, lo que provocaba que el sistema operativo terminara el proceso.
+
+La estrategia actual evita completamente la carga completa del archivo en RAM mediante los siguientes pasos:
+
+- División por chunks: El thread principal calcula rangos de bytes contiguos (u offsets), con cada rango comenzando en una nueva línea. Para asegurar esto, el archivo se divide por la cantidad de threads en la ejecución (en bytes), y se busca la inmediata línea posterior al offset encontrado para limitar cada chunk. De esta manera se divide aproximadamente en partes iguales el dataset, con cargas similares de trabajo, y sin romper líneas del archivo. 
+
+- Asignación concurrente de I/O: Rayon distribuye estos chunks a los threads del pool. Cada thread trabaja con su propio file descriptor independiente de los otros threads, y cada uno de estos file descriptor está restringido a un chunk diferente del archivo total. Una vez tiene su chunk con el que va a trabajar (verificando estar dentro de los límites que le corresponden del archivo), aplica las transformaciones a cada fila que le corresponda.
+
+De esta forma se garantiza un uso de memoria RAM bajo y constante, independientemente del tamaño total del archivo, ya que cada thread solo tiene en memoria los buffers de lectura y el registro actual que está procesando.
+
+#### Procesamiento
+
+La paralelización se estructura en dos fases principales sobre los rangos de bytes:
+
+- Map: Cada thread procesa de forma independiente las filas de su chunk de bytes, y suma las métricas de la fila a las estadísticas de su propio chunk.
+
+- Reduce: Una vez que cada thread termina de mapear, Rayon combina las estadísticas de todos los threads en un resultado final.
+
+Aplicar MapReduce era uno de las mejoras posibles, y además permite tener un la fase del Join correspondiente al modelo con el que estamos trabajando. Con esto, una vez terminado el procesamiento de cada thread, y la posterior combinación, se termina el procesamiento completo del archivo.
 
 ### Transformaciones
-Dentro de cada archivo CSV se aplican múltiples transformaciones:
 
-Primero se aplica una transformación clave que es una agrupación por la clasificación de la conexión (columna: tunnel_parents label detailed-label). Cabe destacar que al ser una clasificación compuesta podría separarse y usar una clasificación más general, pero decidí que cada grupo sea más específico para dividir más cada archivo.
+Dentro del archivo CSV se aplican múltiples transformaciones:
 
-Después se aplican múltiples transformaciones de suma y conteo a diferentes columnas del dataset por cada grupo obtenido, para poder calcularles las estadísticas.
+- Primero, la fase `Map` aplica una transformación clave que es una agrupación por la clasificación de la conexión (columna del dataset: tunnel_parents label detailed-label). Cabe destacar que al ser una clasificación compuesta podría separarse y usar una clasificación más general (por ejemplo conexiones benignas o malignas), pero decidí que cada grupo sea más específico para dividir más cada archivo.
 
-Una vez terminado el procesamiento del archivo, se calculan promedios con las sumas y conteos obtenidos. Además se busca el máximo conteo de la columna service para obtener el servicio más común del grupo.
+- Después, por cada grupo se aplican múltiples transformaciones de suma y conteo a diferentes columnas del dataset, para poder calcularl estadísticas de cada uno. De esta forma se pueden ver las estadísticas (lo que permitiría detectar características o patrones) de cada tipo de conexión.
+
+Una vez terminado el procesamiento del archivo, se calculan promedios con las sumas y conteos obtenidos. Además se busca el máximo conteo de la columna service para obtener el servicio más común de cada grupo de la captura.
 
 Al final se imprimen los resultados obtenidos por grupo, y se pueden ver múltiples grupos (dependiendo de qué y cuántos archivos CSV se utilicen) de la siguiente forma:
 
 <div align="center">
-<img width="70%" src="img/resultados.png">
+<img width="40%" src="img/resultados.png">
 </div>
 
 ### Performance
-Para medir el tiempo de ejecución, el programa además calcula el tiempo y lo imprime por pantalla. Las siguientes capturas se obtienen al procesar aproximadamente $4,09$ $GB$ de datos distribuidos en $4$ archivos CSV (dataset1.csv, dataset4.csv, dataset6.csv, dataset15.csv):
 
-- Con $1$ thread: **150,03 segundos**
+Para medir el tiempo de ejecución, el programa además calcula el tiempo y lo imprime por pantalla. Las siguientes capturas se obtienen al procesar aproximadamente $7,39$ $GB$ del `dataset18.csv`:
 
-<div align="center">
-<img width="60%" src="img/fin_ejecucion_1_thread.png">
-</div>
-
-- Con $2$ threads: **108,28 segundos**
+- Con $1$ threads:
+    - Tiempo de ejecución: **160,67 segundos**
+    - Máximo consumo de memoria: $26836$ $KB$ (aproximadamente $26,2$ $MB$)
 
 <div align="center">
-<img width="60%" src="img/fin_ejecucion_2_threads.png">
+<img width="50%" src="img/fin_ejecucion_1_thread.png">
 </div>
 
-- Con $4$ threads: **170,56 segundos**
+- Con $2$ threads:
+    - Tiempo de ejecución: **79,95 segundos**
+    - Máximo consumo de memoria: $28904$ $KB$ ($26,2$ $MB$)
 
 <div align="center">
-<img width="60%" src="img/fin_ejecucion_4_threads.png">
+<img width="50%" src="img/fin_ejecucion_2_threads.png">
 </div>
 
-Cabe destacar que he visto en diversas pruebas locales tiempos mejores (aproximadamente **50 segundos menos de tiempo de ejecución**) en las tres opciones de procesamiento (con $1$, $2$ y $4$ threads), de las cuales no tengo capturas pero considero importante mencionar.
+- Con $4$ threads:
+    - Tiempo de ejecución: **61,62 segundos**
+    - Máximo consumo de memoria: $26828$ $KB$ ($26,2$ $MB$)
+
+<div align="center">
+<img width="50%" src="img/fin_ejecucion_4_threads.png">
+</div>
+
+Cabe destacar que el análisis de rendimeinto en memoria se hizo con la herramienta `/usr/bin/time -v` combinado con el comando de ejecución, y se contrasto con `top`.
+
+El análisis del consumo de memoria máximo confirman los cambios del consumo de memoria para procesar el archivo:
+- Máximo consumo de memoria: En los tres casos la ejecución mantuvo un consumo máximo inferior a $29$ $MB$, con lo cual el uso de RAM es independiente de la cantidad de hilos de la ejecución (e incluso es similar en todos los casos).
+- Consumo vs tamaño del archivo: Este consumo es menos del $0.4\%$ del tamaño total del archivo de $7,39$ $GB$, lo que prueba que no se carga el archivo en su totalidad en memoria, sino que se carga por chunks.
+
+### Hardware
+
+Detalles del hardware utilizado para implementar y probar este proyecto, con el cual se obtuvieron los tiempos de performance vistos arriba:
+
+- Procesador: Intel Core i7-1255U.
+
+- Núcleos: 10 núcleos físicos y 12 threads lógicos.
+
+- Memoria RAM: 16 GB.
+
+- Disco: NVMe SSD (WD PC SN740 de 512 GB)
+
  
 ## Conclusion
 
-Viendo los resultados durante el desarrollo del proyecto, y analizando los resultados finales, claramente paralelizar con Fork-Join (aprovechando la independencia en el análisis de cada fila) mejora considerablemente la ejecución del procesamiento del dataset. Incluso se puede ver una mejora clara de usar $1$ thread a usar $2$ en las capturas de performance. Sin embargo, el costo de manejar múltiples hilos se vuelve contraproducente al tener más de $2$, y termina empeorando la performance general. Además al tener más threads, hay más competencia por el acceso a los archivos lo que genera un cuello de botella en la lectura de archivos.
+Claramente había errores en la implementación anterior que no permitían ver resultados correctos. No tener completo el patrón MapReduce, combinado con una paralelización ineficiente, y cargando el archivo completo en memoria, generaban tiempos de procesamientos elevados con más cantidad de threads, y hasta incluso, la terminación del proceso por parte de sistema operativo. La conclusión previa de que el trade-off de coordinación de hilos y acceso a memoria generaba un mayor tiempo de procesamiento era errada, por ende se puede concluir que la implementación previa era definitivamente ineficiente.
 
-### Posibles mejoras
-- Optimizar las transformaciones con el patrón Map-Reduce
-- Dividir cada archivo en chunks para limitar la lectura a la RAM y no sobrecargarla
-- Optimizar el acceso a RAM para la lectura de los archivos
+Viendo los resultados durante el desarrollo del proyecto, y analizando los resultados finales, claramente paralelizar con Fork-Join (aprovechando la independencia en el análisis de cada fila) mejora considerablemente la ejecución del procesamiento del dataset. Esta conclusión no cambió.
+
+Pero complementado con los nuevos cambios, podemos ver que aumentar el número de hilos en la ejecución mejora el tiempo de procesamiento, comprobando que la implementación anterior tenía errores que empeoraban los resultados. A pesar de esto, se puede observar que la mejora de tiempo no tiene una correlación lineal con la cantidad de hilos utilizados; si bien hay una disminución del $50\%$ del tiempo de $1$ thread a $2$, solamente hay una disminución del $23\%$ pasando de $2$ a $4$ threads. Y por otro lado, tener un bajo consumo de memoria hace que el proyecto sea altamente escalable y robusto para procesar datasets de mayor tamaño que con el que se trabajó en las pruebas.
+
+En resumen, el proyecto pasó de ser una aplicación inestable e inescalable a una solución más robusta y con mejor rendimiento.
